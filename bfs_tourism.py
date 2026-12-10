@@ -9,6 +9,7 @@ Usage:
     pip install requests
     python bfs_tourism.py                      # 2013-01 .. latest month -> bfs_tourism_monthly/
     python bfs_tourism.py 2020-01 2021-12      # custom range (YYYY-MM YYYY-MM)
+    python bfs_tourism.py --refresh 2025-01 2025-12  # replace provisional files
 
 Files are named YYYY-MM.csv (UTF-8, ',' separated, one row per commune x country
 of residence, with Arrivals and Overnight stays columns). Existing files are
@@ -16,12 +17,13 @@ skipped, so the script can be re-run to resume or to pick up new months.
 The table starts in 2013; months with no published values are skipped.
 """
 
+import argparse
 import csv
 import io
-import sys
 import time
 from datetime import date
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import requests
 
@@ -42,6 +44,7 @@ def months(start, end):
 
 def parse_ym(s):
     y, m = s.split("-")
+    date(int(y), int(m), 1)
     return int(y), int(m)
 
 
@@ -69,8 +72,15 @@ def fetch_month(session, year, month):
 
 def main():
     today = date.today()
-    start = parse_ym(sys.argv[1]) if len(sys.argv) > 1 else FIRST
-    end = parse_ym(sys.argv[2]) if len(sys.argv) > 2 else (today.year, today.month)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("start", nargs="?", type=parse_ym)
+    parser.add_argument("end", nargs="?", type=parse_ym)
+    parser.add_argument("--refresh", action="store_true", help="Replace existing snapshots in the selected range")
+    args = parser.parse_args()
+    start = args.start or ((today.year - 1, 1) if args.refresh else FIRST)
+    end = args.end or (today.year, today.month)
+    if start > end:
+        parser.error("start must precede end")
 
     OUT_DIR.mkdir(exist_ok=True)
     session = requests.Session()
@@ -78,7 +88,7 @@ def main():
     for y, m in months(start, end):
         period = f"{y}-{m:02d}"
         out = OUT_DIR / f"{period}.csv"
-        if out.exists():
+        if out.exists() and not args.refresh:
             skipped += 1
             continue
         rows = fetch_month(session, y, m)
@@ -88,10 +98,16 @@ def main():
             print(f"{period}: no published values, skipping")
             empty += 1
             continue
-        with open(out, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f, lineterminator="\n")
-            w.writerow(header)
-            w.writerows(body)
+        with NamedTemporaryFile(dir=OUT_DIR, delete=False) as file:
+            temporary = Path(file.name)
+        try:
+            with temporary.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file, lineterminator="\n")
+                writer.writerow(header)
+                writer.writerows(body)
+            temporary.replace(out)
+        finally:
+            temporary.unlink(missing_ok=True)
         saved += 1
         print(f"{period}: {len(body):,} rows -> {out.name}")
         time.sleep(PAUSE)

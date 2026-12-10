@@ -1,97 +1,54 @@
-# Dodajanje novih podatkov (npr. nove države)
+# Osvežitev in dodajanje podatkov
 
-## Kako tečejo podatki
+Delaj v korenu repozitorija z okoljem iz [README](README.md). Datoteke v `data/processed` nastanejo iz vhodov. Zvezki berejo občinski nabor in shranjene referenčne tabele.
 
-```
-1. Prenos (skripte v korenu projekta)
-   astat_tourism.py  -> astat_tourism_monthly/*.csv
-   istat_tourism.py  -> istat_tourism/*.csv
-   bfs_tourism.py    -> bfs_tourism_monthly/*.csv
-   elevation.py      -> data/reference/elevation.csv
+## Zaporedje osveževanja
 
-2. Združevanje
-   notebooks/01_build_dataset.ipynb -> data/processed/tourism_monthly.csv
-
-3. Analiza
-   notebooks/02, 03, 04 ... berejo SAMO data/processed/tourism_monthly.csv
-```
-
-## Pravila
-
-1. **Surovih podatkov ne spreminjamo.** Kar prenese skripta, ostane tako, kot je prišlo z vira.
-2. **V `data/processed/` ne pišemo ročno.** Zvezek 01 ob vsakem zagonu prepiše `tourism_monthly.csv`, zato bi ročno dodane vrstice izginile. Vse, kar je v `processed`, mora nastati s kodo.
-3. **Vsak vir ima svojo skripto za prenos in svojo mapo** (`<vir>_tourism.py` -> `<vir>_tourism_monthly/`).
-4. **Občine povezujemo z uradnimi šiframi, ne z imeni.** Imena se ob združitvah občin spreminjajo.
-5. **Manjkajoča vrednost je `NaN`, ne 0.** Zaupni podatki (`..`, `...`, `c`) niso nič.
-6. Koda, komentarji in izpisi so v angleščini, besedilo v zvezkih in README v slovenščini.
-
-## Koraki za nov vir
-
-### 1. Skripta za prenos
-
-Nova skripta v korenu, npr. `statat_tourism.py` za Statistik Austria. Kot vzor vzemite `bfs_tourism.py` ali `astat_tourism.py`:
-- prenese mesečne podatke po občinah (prihodi, prenočitve; če obstaja, posebej hoteli);
-- shrani eno datoteko na mesec v svojo mapo, npr. `statat_tourism_monthly/2024-01.csv`;
-- preskoči datoteke, ki že obstajajo (ponovni zagon samo doda nove mesece);
-- se zažene s `python statat_tourism.py`.
-
-### 2. Nadmorske višine
-
-V `elevation.py` dodajte poizvedbo za novo državo (koda države, npr. `AT`, in uradna šifra občine iz Wikidata). Nato znova zaženite `python elevation.py`. Preverite, koliko občin ima več različnih višin (stolpec `n_values`); pri Švici je to veliko.
-
-### 3. Razdelek v `01_build_dataset.ipynb`
-
-Dodajte razdelek (markdown naslov + celica), ki surove datoteke pretvori v tabelo z **natanko temi stolpci**:
-
-| Stolpec | Pomen | Primer |
-|---|---|---|
-| `country` | dvočrkovna koda države | `AT` |
-| `source` | ime vira | `STATAT` |
-| `scope` | `hotel` (samo hoteli) ali `all` (vse nastanitve) | `hotel` |
-| `muni_id` | uradna šifra občine, **kot niz** (vodilne ničle!) | `70101` |
-| `muni_name` | ime občine | `Innsbruck` |
-| `region` | dežela/regija, če je na voljo, sicer prazno | `Tirol` |
-| `date` | prvi dan meseca | `2024-01-01` |
-| `arrivals` | prihodi | `12345` |
-| `overnights` | prenočitve | `45678` |
-| `beds` | postelje, če so na voljo, sicer prazno | |
-
-Če vir ima oboje, naredite dve skupini vrstic: eno s `scope="hotel"` in eno s `scope="all"`.
-
-Nato tabelo dodajte v obstoječo vrstico:
-
-```python
-df = pd.concat([astat, istat, bfs, statat], ignore_index=True)
+```powershell
+.\.venv\Scripts\python.exe astat_tourism.py
+.\.venv\Scripts\python.exe bfs_tourism.py
+.\.venv\Scripts\python.exe -m mos.sources --refresh
+.\.venv\Scripts\python.exe -m mos.run_notebooks 01
+.\.venv\Scripts\python.exe -m mos.geography
+.\.venv\Scripts\python.exe -m mos.weather_source
+.\.venv\Scripts\python.exe -m mos.extension_sources
+.\.venv\Scripts\python.exe -m mos.run_notebooks
 ```
 
-Višine, `year` in `month` se dodajo samodejno. Zaženite celoten zvezek 01 od začetka (*Restart & Run All*).
+`mos.sources` prenese uradni avstrijski in švicarski seštevek, občinske tabele Land Tirol ter švicarsko in južnotirolsko zgodovino. `--refresh` obnovi zunanje vhode. Brez zastavice ponovno uporabi predpomnilnik v `data/.cache`. Pri revizijah BFS izrecno določi interval, na primer `bfs_tourism.py --refresh 2025-01 2025-12`. Prenosnik ohrani že shranjeni mesec, če strežnik pri ponovnem prevzemu ne vrne podatkov. Če se spremeni šifrant občin BFS, posodobi še ustrezne pare imen in uradnih kod v `bfs_communes.csv`. Sedanje občinsko območje znotraj primerjalnih let je referencirano na 2025.
 
-### 4. Preverjanje
+`mos.geography` poveže občine s šiframi GISCO in GEOSTAT ter izračuna prostorski presek in referenčne točke. Možnost `--refresh` znova prenese vire. Za zadnjo razpoložljivo geometrijo smučišč pri ponovitvi uporabimo predpomnilnik, zato ohranimo enako razmejitev. Po spremembi prostorskega ključa osveži vremensko tabelo.
 
-V razdelku *Preverjanje* na koncu zvezka 01 preverite za nov vir:
-- število občin in obdobje (prvi in zadnji mesec);
-- delež manjkajočih prenočitev in občin brez višine;
-- ali se letne vsote ujemajo z uradno objavo vira (npr. letno poročilo statističnega urada). Razlika do nekaj odstotkov je normalna (zaupne občine), večja pomeni napako.
+`mos.weather_source` bere samo izreze javnih datotek na časovnem oknu 2013–2025. Prvi prenos je daljši. Program sproti shranjuje manjše izreze v `data/.cache/weather_chunks`, tako da lahko ob prekinitvi nadaljuje ob naslednjem zagonu. Paketi omfiles, s3fs in truststore so potrebni pri osveževanju vremenskih vhodov.
 
-### 5. Analitični zvezki (02, 03, 04)
+## Osvežitev razširjenih analiz
 
-Države so v vsakem zvezku določene na enem mestu, v prvi celici s kodo:
+Ukaz `.\.venv\Scripts\python.exe -m mos.extension_sources --refresh` osveži uradne izpise Eurostata, Salzburga in Vorarlberga ter GISCO 2024 in mejo Alpske konvencije 2025. Za ponovno izdelavo iz shranjenih vhodov izpusti zastavico `--refresh`. Z razširitvijo se posodobijo zvezki 02, 06 in 07.
 
-```python
-COUNTRIES = {"IT": "Italija (Južna Tirolska)", "CH": "Švica"}
-```
+Eurostatovi podatki o prihodih in prenočitvah se spojijo po šifri območja in obdobju. Ohranjamo izvorne oznake ocen in zaupnosti. Zvezek 02 bere celotno zgodovino. Zvezka 06 in 07 poravnata podatke s koledarjem 2013–2025. Manjkajoče vrednosti so prazne in letna vsota mesečnega niza zahteva 12 objavljenih mesecev.
 
-Za novo državo dodajte njeno kodo (enako kot v stolpcu `country`) in ime, npr. `"AT": "Avstrija"`. Barva se dodeli samodejno iz `PALETTE`, grafi dobijo dodatno ploščo, testi pa se izvedejo tudi za novo državo (H2 za vsak par držav). Zvezek zaženite od začetka in preverite, da so grafi še berljivi.
+Od PROJEKT1 uporabljamo zasnovo popisa alpskih občin, uradna regionalna vira Salzburga in Vorarlberga, pregled štirih avstrijskih dežel in Trentina ter občinske grafe s parno primerjavo sezon. Geografsko pokritost izračunamo s prostorskim presekom v EPSG:3035. Občinske vrste povežemo z uradno šifro brez popravljanja imen.
 
-Izjema so primerjave z uradnimi objavami (BFS, ISTAT, Eurac) v zvezkih 03 in 04: te so vezane na konkreten vir, zato za novo državo dodajte svojo primerjavo z objavo njenega statističnega urada.
+## Občinski izvoz Statistik Austria ali drug uradni vir
 
-Analize uporabljajo hotelske podatke (`scope="hotel"`), zato država brez hotelskega dela v grafih ne bo prikazana.
+Normalizirani avstrijski izvoz shrani v `data/reference/statat_municipal.csv.gz`. Vsebovati mora stolpce `country`, `source`, `scope`, `muni_id`, `muni_name`, `region`, `date`, `arrivals`, `overnights`, `beds`. Uporabi `AT`, `STATAT_MUNICIPAL` in `hotel` za hotelske vrstice. Nezabeležene vrednosti pusti prazne. Zabeleži definicijo hotelske kategorije, obdobje, izdajo in točen naslov vira. Po gradnji občinske tabele primerjalni izbor zahteva podatek o prenočitvah v vseh 156 mesecih. Ko zamenjaš vir, ponovno zgradi geografski ključ in vremenske izreze.
 
-## Na kaj paziti
+Uradno šifro občine ohrani kot niz, tudi pri vodilnih ničlah. Datumi so prvi dan meseca. Skupne regijske in državne vsote sodijo v `area_monthly.csv` z enoličnim ključem `(country, area_id, scope, date)`. Vire, ki se geografsko prekrivajo, izberi po imenovanem viru pred agregacijo. ASTAT in ISTAT za Južno Tirolsko sta primer takega prekrivanja.
 
-- **Hoteli proti vsem nastanitvam.** Švica (BFS) ima samo hotele. Če nov vir primerjamo s Švico, mora imeti tudi `scope="hotel"`.
-- **Dvojno štetje.** Če nov vir pokriva isto območje kot obstoječi (kot ISTAT in ASTAT za Južno Tirolsko), ga pred seštevanjem izločite.
-- **Zadnji mesec je pogosto nepopoln.** Ne uporabljajte zadnjega leta za primerjave.
-- **Kodiranje znakov.** Datoteke shranite v UTF-8 (npr. BFS pošilja Windows-1252, skripta to pretvori).
-- **Omejitve API-jev.** Nekateri viri omejujejo število zahtev (BFS vrne HTTP 429). Skripta naj počaka in poskusi znova.
-- Ko je vir dodan, ga vpišite v tabelo *Data* v `CLAUDE.md` in v `PLAN.md`.
+## Shranjene tabele
+
+| Datoteka | Raven |
+| --- | --- |
+| `data/processed/tourism_monthly.csv` | Občina × mesec × vir × kategorija. |
+| `data/reference/area_monthly.csv` | Država oziroma regija × mesec × kategorija, uradne vsote. |
+| `data/reference/area_historical_annual.csv` | Zgodovinske letne vsote z oznako vira. |
+| `data/reference/municipal_geography.csv` | Občina, delež površine v Alpah, lokacija, višina, blok in izbrano smučišče. |
+| `data/reference/weather_monthly.csv.gz` | Občina × mesec, vremenske mere, pokritost, celice in višinski odmik celice za sneg. |
+| `data/reference/swiss_origin_weather.csv` | Referenčno švicarsko mesto × mesec, temperatura in število vročih dni. |
+| `data/reference/snow_station_check.csv` | Postaja × mesec, primerjava snežnih dni in število opazovanih dni. |
+| `data/reference/eurostat_hotel_monthly.csv` | Država × mesec, hoteli in podobne nastanitve I55.1. |
+| `data/reference/eurostat_hotel_regions.csv` | Regija NUTS 2 × leto, hotelirstvo I55.1. |
+| `data/reference/austria_extra_municipal.csv.gz` | Salzburg in Vorarlberg, občina × mesec, poročane nastanitve. |
+| `data/reference/alpine_inventory.csv.gz` | Občine s presekom z mejo, delež površine, točka znotraj preseka in geografski vir. |
+
+Ob preverjanju osvežitve primerjaj letne seštevke z uradnimi objavami, pokritost po občinah in mesecih ter prostorska ujemanja. Za napovedovanje podaj učni koledar v `coverage_sample` in vremenske lastnosti omeji na tiste, ki so bile dejansko dosegljive ob napovedi.
